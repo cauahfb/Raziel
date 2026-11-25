@@ -3065,6 +3065,7 @@ export default function TalentTree({
                       fontSize: '12px',
                       lineHeight: 1.75,
                       whiteSpace: 'pre-line',
+                      overflowWrap: 'anywhere',
                     }}
                   >
                     {selectedTalent.description ||

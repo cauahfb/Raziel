@@ -1865,11 +1865,10 @@ button {
 
 .talent-admin-info p {
   margin: 2px 0 0;
-  overflow: hidden;
   color: #737f89;
   font-size: 11px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .talent-admin-tags {
