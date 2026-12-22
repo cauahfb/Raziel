@@ -5010,3 +5010,16 @@ section.tree-summary.supreme-tree-apex > div.tree-apex-summary {
     font-size: 10px;
   }
 }
+
+/* Editor de atividades: listas de marcar */
+.raziel-check-list { display:grid; grid-template-columns:repeat(auto-fill,minmax(140px,1fr)); gap:7px 12px; margin:9px 0; }
+
+/* Importação de mecânicas em lote */
+.mechanics-import { margin:0 0 22px; padding:16px 18px; border:1px solid #e1e0da; border-radius:9px; background:#fffefa; color:#3c4b58; }
+.mechanics-import > summary { cursor:pointer; color:#35495b; font-weight:600; }
+.mechanics-import p { margin:10px 0; color:#687783; font-size:13px; line-height:1.55; }
+.mechanics-import-list { max-height:340px; margin:12px 0; padding:0; overflow:auto; list-style:none; border:1px solid #ebe8df; border-radius:7px; }
+.mechanics-import-list li { border-bottom:1px solid #f0ede5; }
+.mechanics-import-list label { display:grid; grid-template-columns:auto 1fr auto; gap:10px; align-items:center; padding:9px 12px; font-size:13px; cursor:pointer; }
+.mechanics-import-list small { color:#87919a; }
+.mechanics-import-actions { display:flex; flex-wrap:wrap; gap:9px; align-items:center; }

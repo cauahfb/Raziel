@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { RefreshCw, Shield, Heart, Eye, Footprints, Wind, Waves, Mountain, MoveUpRight, Sparkles, Download, ChevronDown, Swords, Target, Flame, Cross, Zap, Link2, Wifi, WifiOff } from 'lucide-react'
 import { supabase } from '../lib/supabase'
+import { buildFoundryPayload, effectAmount, resolveActivity } from '../lib/talentMechanics'
 
 type EffectRow = {
   effect_id?:string
@@ -62,26 +63,22 @@ const targetNames:Record<string,string> = {
   thunder:'Trovejante',bludgeoning:'Contundente',piercing:'Perfurante',slashing:'Cortante',conditions:'Condições',
   darkvision:'Visão no escuro',blindsight:'Percepção às cegas',truesight:'Visão verdadeira',tremorsense:'Sentido sísmico',
   special_ability:'Habilidade especial',advantage:'Vantagem',disadvantage:'Desvantagem',damage:'Modificação de dano',
+  weapon_attack_roll:'Ataques físicos',spell_attack_roll:'Ataques mágicos',weapon_damage_roll:'Dano de ataques físicos',spell_damage_roll:'Dano de ataques mágicos',
+  concentration_save:'Concentração',concentration_advantage:'Vantagem em concentração',death_save:'Testes contra a morte',death_save_advantage:'Vantagem contra a morte',passive_perception:'Percepção passiva',skill_check:'Testes de perícia',telepathy:'Telepatia',
 }
 
-function amountFor(effect:EffectRow):number|null {
-  const raw=effect.parameters?.value
-  if(raw===undefined||raw===null||raw==='')return null
-  const base=Number(raw)
-  if(!Number.isFinite(base))return null
-  const perLevel=Number(effect.scaling?.value_per_level)
-  const levels=Number(effect.acquired_levels??effect.talent_level??1)
-  return effect.scaling?.basis==='acquired_levels'&&Number.isFinite(perLevel)?base+perLevel*Math.max(0,levels-1):base
+function amountFor(effect:EffectRow,characterLevel?:number|null):number|null {
+  return effectAmount(effect,Number(effect.acquired_levels??effect.talent_level??1),characterLevel)
 }
 function movementKey(effect:EffectRow):string {
   const target=String(effect.parameters?.target??'')
   const mode=String(effect.parameters?.movement_type??'')
   return movementMeta[target]?target:mode==='teleport'?'teleport_distance':mode?`${mode}_speed`:target
 }
-function metricValue(rows:EffectRow[],target:string):number|null {
+function metricValue(rows:EffectRow[],target:string,characterLevel?:number|null):number|null {
   const matching=rows.filter(x=>x.parameters?.target===target)
   if(!matching.length)return null
-  return matching.reduce((sum,x)=>sum+(amountFor(x)??0),0)
+  return matching.reduce((sum,x)=>sum+(amountFor(x,characterLevel)??0),0)
 }
 function formatAmount(value:number|null,unit:string) {
   if(value===null)return '—'
@@ -91,25 +88,30 @@ function formatAmount(value:number|null,unit:string) {
 
 
 const activityTypeLabel:Record<string,string>={attack:'Ataque',save:'Salvaguarda',damage:'Dano direto',heal:'Cura',utility:'Utilidade'}
-const activationLabel:Record<string,string>={action:'Ação',bonus:'Ação bônus',reaction:'Reação',minute:'Minuto',hour:'Hora',special:'Especial'}
+const activationLabel:Record<string,string>={action:'Ação',bonus:'Ação bônus',reaction:'Reação',minute:'Minuto',hour:'Hora',shortRest:'Fim do descanso curto',longRest:'Fim do descanso longo',turnStart:'Início do turno',turnEnd:'Fim do turno',encounter:'Início do combate',special:'Especial'}
 const areaLabel:Record<string,string>={sphere:'Esfera',cone:'Cone',line:'Linha',cube:'Cubo',cylinder:'Cilindro'}
 const abilityLabel:Record<string,string>={str:'Força',dex:'Destreza',con:'Constituição',int:'Inteligência',wis:'Sabedoria',cha:'Carisma'}
 const damageLabel:Record<string,string>={acid:'ácido',cold:'frio',fire:'fogo',force:'energia',lightning:'elétrico',necrotic:'necrótico',poison:'veneno',psychic:'psíquico',radiant:'radiante',thunder:'trovejante',bludgeoning:'contundente',piercing:'perfurante',slashing:'cortante'}
 const attackTypeLabel:Record<string,string>={spell:'mágico',weapon:'com arma',unarmed:'desarmado'}
+// Mostra a fórmula ao jogador sem os códigos do Foundry.
+function readable(formula:string):string {
+  return formula.replace(/@abilities\.(\w{3})\.mod/g,(_match,key:string)=>abilityLabel[key]??key).replace(/@prof\b/g,'bônus de proficiência').replace(/@mod\b/g,'modificador').replace(/@details\.level/g,'nível do personagem').replace(/@skills\.arc\.total/g,'Arcanismo').replace(/\*/g,' × ')
+}
 function activityDetails(activity:ActivityRow):string[] {
   const d=activity.activity_data??{}, rows:string[]=[]
   const activation=d.activation
   if(activation?.type)rows.push(`Ativação: ${activationLabel[activation.type]??activation.type}${activation.cost&&activation.cost!==1?` (${activation.cost})`:''}`)
-  if(d.range?.value!=null)rows.push(`Alcance: ${d.range.value} ${d.range.unit??'m'}`)
-  if(d.target?.type&&d.target?.value!=null)rows.push(`Área: ${areaLabel[d.target.type]??d.target.type} de ${d.target.value} ${d.target.units??'m'}`)
-  if(d.save?.ability)rows.push(`Salvaguarda: ${abilityLabel[d.save.ability]??d.save.ability}${d.save.dc?.type==='fixed'?` · CD ${d.save.dc.value}`:' · CD baseada na ficha'}`)
+  if(d.range?.value!=null)rows.push(`Alcance: ${Number(d.range.value).toLocaleString('pt-BR')}${d.range.long?`/${Number(d.range.long).toLocaleString('pt-BR')}`:''} ${d.range.unit??'m'}`)
+  if(d.target?.type&&d.target?.value!=null)rows.push(`Área: ${areaLabel[d.target.type]??d.target.type} de ${Number(d.target.value).toLocaleString('pt-BR')}${d.target.width?` × ${Number(d.target.width).toLocaleString('pt-BR')}`:''} ${d.target.units??'m'}`)
+  if(d.save?.ability)rows.push(`Salvaguarda: ${[d.save.ability].flat().map((x:string)=>abilityLabel[x]??x).join(' ou ')}${d.save.dc?.type==='fixed'?` · CD ${d.save.dc.value}`:d.save.dc?.type==='talent'?' · CD de talentos':' · CD de conjuração'}`)
   if(d.attack?.type)rows.push(`Ataque: ${attackTypeLabel[String(d.attack.type)]??String(d.attack.type)}`)
-  if(d.damage?.formula)rows.push(`Dano: ${d.damage.formula}${d.damage.type?` ${damageLabel[d.damage.type]??d.damage.type}`:''}${d.damage.halfOnSuccess?' · metade em caso de sucesso':''}`)
-  if(d.healing?.formula)rows.push(`Cura: ${d.healing.formula}`)
-  if(d.uses?.limited && Number(d.uses.max)>0){
-    const rechargeLabel:Record<string,string>={shortRest:'descanso curto',longRest:'descanso longo',turnStart:'início do seu turno',special:'condição especial'}
+  if(d.damage?.formula)rows.push(`Dano: ${readable(d.damage.formula)}${d.damage.types?.length>1?' (tipo à escolha)':d.damage.type?` ${damageLabel[d.damage.type]??d.damage.type}`:''}${d.damage.halfOnSuccess?' · metade em caso de sucesso':''}`)
+  if(d.healing?.formula)rows.push(`${d.healing.type==='temphp'?'PV temporários':'Cura'}: ${readable(d.healing.formula)}`)
+  if(d.roll?.formula)rows.push(`Rolagem: ${readable(d.roll.formula)}`)
+  if(d.uses?.limited && (d.uses.maxFormula||Number(d.uses.max)>0)){
+    const rechargeLabel:Record<string,string>={shortRest:'descanso curto',longRest:'descanso longo',dawn:'amanhecer',turnStart:'início do seu turno',special:'condição especial'}
     const recharge=rechargeLabel[String(d.uses.recharge)]??'sem recarga definida'
-    rows.push(`Usos: ${d.uses.max} · Recupera: ${recharge}${d.uses.recharge==='special'&&d.uses.special?` (${d.uses.special})`:''}`)
+    rows.push(`Usos: ${d.uses.maxFormula?readable(d.uses.maxFormula):d.uses.max} · Recupera: ${recharge}${d.uses.recharge==='special'&&d.uses.special?` (${d.uses.special})`:''}`)
   }
   return rows
 }
@@ -171,7 +173,8 @@ export default function StatBlock({isAdmin=false}:StatBlockProps){
       setEffects((effectResult.data??[]) as EffectRow[])
       const acquiredIds=new Set((progressResult.data??[]).filter((row:any)=>Number(row.points)>0).map((row:any)=>String(row.talent_id)))
       const talentNames=new Map((talentNamesResult.data??[]).map((row:any)=>[String(row.id),String(row.name)]))
-      setActivities(((activityResult.data??[]) as ActivityRow[]).filter(row=>acquiredIds.has(String(row.talent_id))).map(row=>({...row,talent_name:talentNames.get(String(row.talent_id))})))
+      const levels=new Map((progressResult.data??[]).map((row:any)=>[String(row.talent_id),Number(row.points)]))
+      setActivities(((activityResult.data??[]) as ActivityRow[]).filter(row=>acquiredIds.has(String(row.talent_id))).map(row=>({...row,activity_data:resolveActivity(row.activity_data,levels.get(String(row.talent_id))??1),talent_name:talentNames.get(String(row.talent_id))})))
       setPoints((progressResult.data??[]).reduce((sum,row)=>sum+Number(row.points||0),0))
       setLevel(levelResult.data?Number(levelResult.data.character_level):null)
     }
@@ -181,11 +184,11 @@ export default function StatBlock({isAdmin=false}:StatBlockProps){
 
   const metrics=useMemo(()=>{
     const ac=metricValue(effects,'armor_class')
-    const hp=metricValue(effects,'maximum_hit_points')
+    const hp=metricValue(effects,'maximum_hit_points',level)
     const perception=metricValue(effects,'perception')
     const movement=effects.filter(e=>movementMeta[movementKey(e)]&&amountFor(e)!==null)
     return {ac,hp,perception,movement}
-  },[effects])
+  },[effects,level])
 
   const grouped=useMemo(()=>{
     const getSection=(effect:EffectRow)=>{
@@ -208,53 +211,6 @@ export default function StatBlock({isAdmin=false}:StatBlockProps){
   function saveAsPdf(){
     // A impressão do navegador permite salvar em PDF sem adicionar bibliotecas ao projeto.
     window.setTimeout(()=>window.print(),100)
-  }
-
-  async function buildFoundryPayload(){
-    if(!supabase)throw new Error('A conexão com o Compêndio não está configurada.')
-    const [talentResult,progressResult,effectResult,activityResult]=await Promise.all([
-      supabase.from('talents_player_safe').select('id, tree_key, name, icon_url, description, max_level, points_per_level, is_supreme'),
-      supabase.from('talent_progress_safe').select('talent_id, points'),
-      supabase.from('compendium_effects_player_safe').select('*'),
-      supabase.from('compendium_talent_activities').select('id,talent_id,name,activity_data,sort_order').eq('is_enabled',true).order('sort_order'),
-    ])
-    const failure=talentResult.error??progressResult.error??effectResult.error??activityResult.error
-    if(failure)throw failure
-    const progress=new Map((progressResult.data??[]).map((row:any)=>[String(row.talent_id),Number(row.points??0)]))
-    const effectsByTalent=new Map<string,any[]>()
-    for(const row of effectResult.data??[]){
-      if(row.source_type!=='talent'||!row.talent_id)continue
-      const key=String(row.talent_id)
-      effectsByTalent.set(key,[...(effectsByTalent.get(key)??[]),row])
-    }
-    const activitiesByTalent=new Map<string,any[]>()
-    for(const row of activityResult.data??[]){
-      const key=String(row.talent_id)
-      activitiesByTalent.set(key,[...(activitiesByTalent.get(key)??[]),{id:String(row.id),name:String(row.name),...((row.activity_data??{}) as Record<string,unknown>)}])
-    }
-    const talents=(talentResult.data??[])
-      .filter((talent:any)=>!talent.is_supreme&&Number(progress.get(String(talent.id))??0)>0)
-      .map((talent:any)=>({
-        id:String(talent.id),name:String(talent.name),tree:String(talent.tree_key),
-        level:Number(progress.get(String(talent.id))??0),maxLevel:Number(talent.max_level??0),
-        pointsPerLevel:Number(talent.points_per_level??1),image:talent.icon_url??null,
-        description:talent.description??'',activities:activitiesByTalent.get(String(talent.id))??[],
-        effects:(effectsByTalent.get(String(talent.id))??[]).map((effect:any)=>({
-          id:String(effect.effect_id??effect.id),name:String(effect.effect_name??effect.name??talent.name),
-          type:String(effect.effect_type),section:String(effect.display_section),
-          summary:String(effect.summary_description??''),description:effect.description??null,
-          parameters:effect.parameters??{},scaling:effect.scaling??null,
-          stackingRule:effect.stacking_rule??'independent',activation:effect.activation_definition??null,
-          trigger:effect.trigger_definition??null,frequency:effect.frequency_definition??null,
-          duration:effect.duration_definition??null,target:effect.target_definition??null,
-          condition:effect.condition_definition??null,
-        }))
-      }))
-    return {
-      schemaVersion:1,source:'raziel',exportedAt:new Date().toISOString(),completeSnapshot:true,
-      character:{name:'Novrik',actorUuid:'Actor.3lDZrLkfuk0vOw5e'},
-      system:{foundry:'14',gameSystem:'dnd5e',gameSystemVersion:'5.3.3'},talents
-    }
   }
 
   async function exportManualJson(){
@@ -342,7 +298,7 @@ export default function StatBlock({isAdmin=false}:StatBlockProps){
         }
         if(data.status==='completed'){
           const report=data.result??{}
-          setSyncMessage(`Sincronização concluída: ${report.created??0} criada(s), ${report.updated??0} atualizada(s), ${report.deleted??0} removida(s).`)
+          setSyncMessage(`Sincronização concluída: ${report.created??0} criada(s), ${report.updated??0} atualizada(s), ${report.deleted??0} removida(s), ${report.effectsApplied??0} efeito(s) e ${report.activitiesCreated??0} atividade(s) na ficha.${report.unsupportedEffects?` ${report.unsupportedEffects} benefício(s) ficaram só no texto: ${(report.features??[]).flatMap((feature:any)=>feature.unsupportedNames??[]).join(', ')}.`:''}`)
           setSyncMessageType('success')
           return
         }
@@ -408,7 +364,7 @@ export default function StatBlock({isAdmin=false}:StatBlockProps){
       {grouped.map(section=><section className="statblock-section" key={section.key}><h3>{section.title}</h3>
         {section.rows.map((effect,index)=>{
           const target=String(effect.parameters?.target??'')
-          const amount=amountFor(effect)
+          const amount=amountFor(effect,level)
           const unit=String(effect.parameters?.unit??'')
           const movement=movementMeta[movementKey(effect)]
           const displayAmount=movement?formatAmount(amount,unit||'m'):amount!==null?formatAmount(amount,unit):''

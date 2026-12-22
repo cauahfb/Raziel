@@ -27,6 +27,7 @@ import {
 
 
 import { supabase } from '../../lib/supabase'
+import MechanicsImport from '../../components/MechanicsImport'
 import TalentEffectsEditor, { type TalentEffectsEditorHandle } from '../../components/TalentEffectsEditor'
 
 import { trees } from '../../data/trees'
@@ -1601,6 +1602,8 @@ export default function TalentManagement() {
       </div>
 
 
+
+      <MechanicsImport />
 
       {error && (
 
